@@ -44,7 +44,6 @@ and bomb physics live in `src/Core` with no Unity references, so they can be tes
 | `src/BombChestHud.cs` | The bomb chest: catches each lit bomb, bursts with the last one and shows the total |
 | `src/ChestArt.cs` | Draws the chest, planks and splinters as pixel-art textures |
 | `src/DamagePop.cs` | The bomb total that pops out of the wreckage and shatters |
-| `src/DevTools.cs` | Dev hotkeys (Debug builds only) |
 | `tests/` | xUnit tests for `src/Core` |
 | `media/` | GIFs used on GitHub, Thunderstore and Steam |
 | `tools/make-icon.ps1` | Draws `icon.png` |

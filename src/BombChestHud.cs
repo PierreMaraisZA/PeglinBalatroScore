@@ -27,7 +27,7 @@ namespace PeglinBalatroScore
         private const float HeightOfPeglin = 0.8f;
 
         /// <summary>Gap between the chest and Peglin's back, as a share of his sprite's width.</summary>
-        private const float GapBehindPeglin = 0.1f;
+        private const float GapBehindPeglin = 0.25f;
 
         /// <summary>How far above the rim bombs start falling from, in chest units.</summary>
         private const float DropHeight = 60f;
@@ -38,6 +38,9 @@ namespace PeglinBalatroScore
 
         /// <summary>The prefab's animator state for the blast itself, past its built-in pre-explosion fuse.</summary>
         private const string ExplosionState = "explode";
+
+        /// <summary>How long the game shows its bomb's blast before removing the bomb (BombLob.Explode's last wait).</summary>
+        private const float BlastSeconds = 0.35f;
 
         private const int Planks = 9;
         private const int Splinters = 14;
@@ -296,7 +299,7 @@ namespace PeglinBalatroScore
         private void Update()
         {
             WatchBombs();
-            // The score hides while the game is paused; freeze the chest too rather than dropping bombs behind the menu.
+            // Freeze the chest while the game is paused rather than dropping bombs behind the menu.
             if (Time.timeScale <= 0f)
             {
                 return;
@@ -666,7 +669,18 @@ namespace PeglinBalatroScore
             {
                 audio.Play();
             }
-            yield return new WaitForSecondsRealtime(1.2f);
+            // The game removes its own bomb 0.35s after the blast (BombLob.Explode); past that the animation sits on its
+            // last frame, grey smoke puffs that would hang in the air. Hide the picture then, but keep the object until
+            // the sound has finished.
+            yield return new WaitForSecondsRealtime(BlastSeconds - 0.05f);
+            if (boom != null)
+            {
+                foreach (Renderer renderer in boom.GetComponentsInChildren<Renderer>())
+                {
+                    renderer.enabled = false;
+                }
+            }
+            yield return new WaitForSecondsRealtime(1.25f - BlastSeconds);
             if (boom != null)
             {
                 Destroy(boom);

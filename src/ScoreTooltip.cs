@@ -10,7 +10,7 @@ namespace PeglinBalatroScore
     /// </summary>
     internal class ScoreTooltip
     {
-        private const float Width = 440f;
+        private const float Width = 500f;
         private const float Padding = 16f;
         private const float Gap = 10f;
 
@@ -38,7 +38,7 @@ namespace PeglinBalatroScore
             textRect.offsetMin = new Vector2(Padding, Padding);
             textRect.offsetMax = new Vector2(-Padding, -Padding);
             _text = textRect.gameObject.AddComponent<TextMeshProUGUI>();
-            _text.fontSize = 22f;
+            _text.fontSize = 26f;
             _text.color = Ink;
             _text.enableWordWrapping = true;
             _text.alignment = TextAlignmentOptions.TopLeft;

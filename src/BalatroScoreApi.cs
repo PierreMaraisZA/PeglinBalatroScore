@@ -5,7 +5,7 @@ namespace PeglinBalatroScore
 {
     /// <summary>
     /// For other mods (found by this simple type name in the plugin's assembly, GUID "PeglinBalatroScore").
-    /// Members are only ever added; nothing here changes meaning.
+    /// Members are only ever added; nothing here changes meaning. Call it and answer its callbacks on Unity's main thread.
     /// </summary>
     public static class BalatroScoreApi
     {
@@ -18,8 +18,8 @@ namespace PeglinBalatroScore
         private static readonly GuidRegistry<Action<string, long, long>> Listeners =
             new GuidRegistry<Action<string, long, long>>("score listener", message => Plugin.Log?.LogWarning(message));
 
-        /// <summary>Version of this API. Currently 1.</summary>
-        public static int ApiVersion => 1;
+        /// <summary>Version of this API: 2 (1.2.0 added the run slot and resume providers); 1 in 1.1.0.</summary>
+        public static int ApiVersion => 2;
 
         /// <summary>
         /// The target the HUD is using: what it picked for the latest shot (0 before the first one). It is kept
@@ -41,8 +41,9 @@ namespace PeglinBalatroScore
 
         /// <summary>
         /// Hides parts of the HUD. Asked often (up to every frame; don't rely on when) for each part by name:
-        /// <c>"score"</c> (the score, and the OVERKILL stamp with it), <c>"overkill"</c> (only the OVERKILL/OVERHEAL
-        /// stamp), <c>"bomb_chest"</c> (the bomb chest; one in progress is dropped without its burst, and stays gone until
+        /// <c>"score"</c> (the whole score: its OVERKILL stamp, NEW BEST sticker, labels and hover tooltip with it),
+        /// <c>"overkill"</c> (only the OVERKILL/OVERHEAL stamp), <c>"new_best"</c> (only the NEW BEST sticker),
+        /// <c>"labels"</c> (only the CRIT/MULTIBALL/HEAL row), <c>"bomb_chest"</c> (the bomb chest; one in progress is dropped without its burst, and stays gone until
         /// that turn's bombs are all thrown). New parts may be added, so return false for names you don't know unless you
         /// mean to hide everything. True from any suppressor hides that part. Scoring and listeners carry on while
         /// hidden. Keep it cheap. Same GUID rules as <see cref="SetTargetProvider"/>.
@@ -68,17 +69,69 @@ namespace PeglinBalatroScore
             Listeners.Set(guid, listener);
         }
 
+        /// <summary>
+        /// Names the slot the run being played belongs to, for a mode that keeps its runs apart from the normal game's
+        /// (its own mode or save). Each slot keeps its own best shot, so the modes never replace each other's. Asked
+        /// whenever the best is read or changed (keep it cheap); null or blank means no opinion. The first registrant
+        /// (in registration order) with a name decides; with none, the run is the normal game's. Answer with the slot from the
+        /// moment a run of yours starts (before the game's GameInit.Start) until it ends, or its shots land in the normal
+        /// game's slot. Same GUID rules as <see cref="SetTargetProvider"/>.
+        /// </summary>
+        public static void SetRunSlotProvider(string guid, Func<string> slot)
+        {
+            SlotProviders.Set(guid, slot);
+        }
+
+        /// <summary>
+        /// For a mode that continues a saved run of its own through the game's new-game start: asked as each new game
+        /// starts (before the game's GameInit.Start), true means that start continues an existing run, so the run keeps
+        /// its best shot instead of starting it again. Keep answering true until GameInit.Start has finished. True from any
+        /// registrant counts. Same GUID rules as <see cref="SetTargetProvider"/>.
+        /// </summary>
+        public static void SetRunResumeProvider(string guid, Func<bool> resuming)
+        {
+            ResumeProviders.Set(guid, resuming);
+        }
+
         /// <summary>Removes everything the GUID registered.</summary>
         public static void RemoveAll(string guid)
         {
             Providers.RemoveAll(guid);
             Suppressors.RemoveAll(guid);
             Listeners.RemoveAll(guid);
+            SlotProviders.RemoveAll(guid);
+            ResumeProviders.RemoveAll(guid);
+        }
+
+        private static readonly GuidRegistry<Func<string>> SlotProviders =
+            new GuidRegistry<Func<string>>("run slot provider", message => Plugin.Log?.LogWarning(message));
+
+        private static readonly GuidRegistry<Func<bool>> ResumeProviders =
+            new GuidRegistry<Func<bool>>("run resume provider", message => Plugin.Log?.LogWarning(message));
+
+        /// <summary>The slot the run being played belongs to: the first name a provider gives, or "" for the normal game.</summary>
+        internal static string RunSlot()
+        {
+            string slot = string.Empty;
+            SlotProviders.Any(provider =>
+            {
+                slot = BestShotBook.Clean(provider());
+                return slot.Length > 0;
+            });
+            return slot;
+        }
+
+        /// <summary>True when a provider says the new game now starting continues one of its runs.</summary>
+        internal static bool IsResumingRun()
+        {
+            return ResumeProviders.Any(resuming => resuming());
         }
 
         internal const string PartScore = "score";
         internal const string PartOverkill = "overkill";
         internal const string PartBombChest = "bomb_chest";
+        internal const string PartNewBest = "new_best";
+        internal const string PartLabels = "labels";
 
         /// <summary>True while any suppressor asks for this part to be hidden.</summary>
         internal static bool IsSuppressed(string part)

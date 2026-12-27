@@ -78,8 +78,8 @@ namespace PeglinBalatroScore
 
             _textRect = NewRect("Number", _face.rectTransform);
             Stretch(_textRect);
-            _textRect.offsetMin = new Vector2(12f, 2f);
-            _textRect.offsetMax = new Vector2(-12f, -2f);
+            _textRect.offsetMin = new Vector2(15f, 2f);
+            _textRect.offsetMax = new Vector2(-15f, -2f);
             _shadow = NewText("Shadow", _textRect, alignment, ScoreColours.TextShadow);
             _shadow.rectTransform.anchoredPosition = new Vector2(3f, -3f);
             _text = NewText("Text", _textRect, alignment, ScoreColours.Text);
@@ -169,7 +169,8 @@ namespace PeglinBalatroScore
         }
 
         /// <summary>Shows a number. A bigger number than before lands with a violent jolt (scaled by how much bigger).</summary>
-        public void SetValue(long value, string text)
+        /// <param name="punch">False for a number that is rolling up and shouldn't jolt on every step.</param>
+        public void SetValue(long value, string text, bool punch = true)
         {
             if (value == _value)
             {
@@ -180,7 +181,7 @@ namespace PeglinBalatroScore
             _value = value;
             _text.text = text;
             _shadow.text = text;
-            if (grew)
+            if (grew && punch)
             {
                 Punch(0.55f + 0.45f * growth);
             }

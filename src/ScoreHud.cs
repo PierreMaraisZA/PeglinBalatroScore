@@ -18,6 +18,15 @@ namespace PeglinBalatroScore
     {
         private const float BoxHeight = 58f;
 
+        /// <summary>Height of the CRIT / MULTIBALL / HEAL line under the score.</summary>
+        private const float LabelHeight = 28f;
+
+        /// <summary>The labels' font size (the box numbers go up to 46, the "x" is 40).</summary>
+        private const float LabelFontSize = 44f;
+
+        /// <summary>Space between the bottom of the boxes and the label line.</summary>
+        private const float LabelGap = 4f;
+
         /// <summary>Space for the "x" between the two boxes.</summary>
         private const float TimesGap = 48f;
 
@@ -79,6 +88,13 @@ namespace PeglinBalatroScore
         private OverkillStamp _overkill;
 
         private BattleController _battle;
+        // Set when the game ends a battle (it opens the reward or death screen on that same call). It stays set after
+        // the battle scene is gone, and clears as soon as a different battle is found: every battle has its own
+        // BattleController, so this doesn't depend on any start event.
+        private BattleController _endedBattle;
+        private bool _battleEnded;
+        private Act4WinCreditsController _credits;
+        private float _nextCreditsSearch;
         private EnemyInfoManager _scroll;
         private float _nextScrollSearch;
         private bool _fontApplied;
@@ -86,6 +102,20 @@ namespace PeglinBalatroScore
         private bool _warnedRead;
         private float _layoutWidth = -1f;
         private RectTransform _timesRect;
+
+        // NEW BEST, the shot labels and the count-up.
+        private NewBestStamp _newBest;
+        private RectTransform _labelsRect;
+        private TextMeshProUGUI _labels;
+        private TextMeshProUGUI _labelsShadow;
+        private string _labelText = string.Empty;
+        private int _shotNumber;
+        private int _balls;
+        private bool _crit;
+        private bool _isNewBest;
+        private long _offeredTotal = -1;
+        private float _resultAge;
+        private bool _arrived;
 
         private ShotDamage _lastRead;
         private bool _hasRead;
@@ -133,6 +163,15 @@ namespace PeglinBalatroScore
         internal void SyncCanvasNow()
         {
             SyncCanvas();
+        }
+
+        /// <summary>The game spawned another ball during the shot (a multiball peg, a relic's extra ball).</summary>
+        internal static void ExtraBall()
+        {
+            if (_instance != null && _instance._tracker.Phase == ScorePhase.Counting)
+            {
+                _instance._balls++;
+            }
         }
 
         /// <summary>The attack went out: use its exact total (a few relics only apply their multiplier now).</summary>
@@ -186,12 +225,36 @@ namespace PeglinBalatroScore
             _result.AddBorder(ScoreColours.ResultBorder);
 
             _overkill = new OverkillStamp(_root);
+            _newBest = new NewBestStamp(_root);
+
+            _labelsRect = ScoreBox.NewRect("Labels", _root);
+            _labelsShadow = NewLabelText("Shadow", ScoreColours.Outline);
+            _labelsShadow.rectTransform.anchoredPosition = new Vector2(2f, -2f);
+            _labels = NewLabelText("Text", ScoreColours.DamageFace);
+            _labelsRect.gameObject.SetActive(false);
             _tooltip = new ScoreTooltip(canvasObject.transform);
 
             LayoutWidget(312f);
             ShowValues(0, 0);
             ApplyPhaseLayout();
             _root.gameObject.SetActive(false);
+        }
+
+        private TextMeshProUGUI NewLabelText(string name, Color colour)
+        {
+            RectTransform rect = ScoreBox.NewRect(name, _labelsRect);
+            ScoreBox.Stretch(rect);
+            // A fixed size (FitLabels shrinks only a label too wide for the score): auto-sizing fits the font's whole
+            // line spacing into the line, which leaves the letters far smaller than the line.
+            TextMeshProUGUI text = rect.gameObject.AddComponent<TextMeshProUGUI>();
+            text.alignment = TextAlignmentOptions.Center;
+            text.enableAutoSizing = false;
+            text.fontSize = LabelFontSize;
+            text.color = colour;
+            text.enableWordWrapping = false;
+            text.overflowMode = TextOverflowModes.Overflow;
+            text.raycastTarget = false;
+            return text;
         }
 
         private void OnEnable()
@@ -214,6 +277,15 @@ namespace PeglinBalatroScore
         {
             // Bombs left over from a battle that never ended cleanly don't belong to this one.
             Bombs.Clear();
+            // A total still on show (or fading) when the last battle ended was put away then; don't bring it back here.
+            _tracker.Clear();
+            _resultFade = 0f;
+            _shownPhase = ScorePhase.Ready;
+            _shownHeal = false;
+            ApplyPhaseLayout();
+            _overkill.Hide();
+            _newBest.Hide();
+            _labelText = string.Empty;
             // Loading the boss prefab can take a moment the first time in an act; do it now rather than mid-shot.
             BossTarget.Get();
         }
@@ -238,11 +310,21 @@ namespace PeglinBalatroScore
             if (battle == null || !BattleController.BattleActive || _tracker.Phase == ScorePhase.Counting
                 || BattleController.CurrentBattleState == BattleController.BattleState.NAVIGATION)
             {
+                if (_tracker.Phase == ScorePhase.Counting)
+                {
+                    _balls++;
+                }
                 return;
             }
             bool isHeal = battle.attackManager != null && battle.attackManager.isHeal;
             _tracker.ResultHoldSeconds = Plugin.ResultSeconds.Value;
             _tracker.BeginShot(isHeal);
+            _shotNumber++;
+            _balls = 1;
+            _crit = false;
+            _isNewBest = false;
+            _offeredTotal = -1;
+            _newBest.Hide();
             // Providers are asked first and the map's boss is only used when none of them has an opinion, so a cached
             // map target can never hide a provider's value.
             long provided = isHeal ? 0 : BalatroScoreApi.Providers.Resolve();
@@ -287,13 +369,12 @@ namespace PeglinBalatroScore
             }
             Report();
             ReportBombs();
+            _endedBattle = FindBattle();
+            _battleEnded = true;
         }
 
         private void Update()
         {
-#if DEBUG
-            DevTools.Update();
-#endif
             float deltaTime = Time.unscaledDeltaTime;
             float time = Time.unscaledTime;
             BattleController battle = FindBattle();
@@ -314,14 +395,24 @@ namespace PeglinBalatroScore
                     ReadGame(force: false);
                 }
             }
-            _tracker.Tick(deltaTime);
+            if (_battleEnded && battle != null && !ReferenceEquals(battle, _endedBattle))
+            {
+                _battleEnded = false;
+                _endedBattle = null;
+            }
+            // Paused mid-battle: the score stays up, and a total on show doesn't run out while the menu is open. Once the
+            // battle is over it always runs out, so it can't be left standing on a screen that stops time.
+            TrackBest();
+            _tracker.Tick(Time.timeScale > 0f || _battleEnded ? deltaTime : 0f);
 
             bool inBattle = battle != null && BattleController.BattleActive
                 && BattleController.CurrentBattleState != BattleController.BattleState.NAVIGATION;
-            bool wanted = Plugin.ShowScore.Value && Time.timeScale > 0f
-                && (_tracker.Phase != ScorePhase.Ready || (inBattle && ScrollVisible()))
-                && !BalatroScoreApi.IsSuppressed(BalatroScoreApi.PartScore);
-            _alpha = Mathf.MoveTowards(_alpha, wanted ? 1f : 0f, FadeSpeed * deltaTime);
+            bool endOfRun = EndOfRunShowing(battle);
+            bool wanted = HudVisibility.ShouldShow(Plugin.ShowScore.Value,
+                BalatroScoreApi.IsSuppressed(BalatroScoreApi.PartScore), endOfRun, _battleEnded, _tracker.Phase,
+                inBattle, ScrollVisible());
+            // The win cutscene and credits get a clean screen straight away; everything else fades.
+            _alpha = endOfRun ? 0f : Mathf.MoveTowards(_alpha, wanted ? 1f : 0f, FadeSpeed * deltaTime);
             if (_alpha <= 0f)
             {
                 if (_root.gameObject.activeSelf)
@@ -344,6 +435,11 @@ namespace PeglinBalatroScore
         {
             if (_tracker.TakeReport(out long total, out bool heal))
             {
+                if (!heal)
+                {
+                    // The final total, which can come after the result is gone: the best follows it.
+                    OfferBest(total);
+                }
                 BalatroScoreApi.ReportShot(heal, total, _target);
             }
         }
@@ -365,7 +461,7 @@ namespace PeglinBalatroScore
                 _tooltip.Hide();
                 return;
             }
-            string text = ScoreExplanation.Build(_tracker.LastShotTotal, _tracker.LastShotWasHeal);
+            string text = ScoreExplanation.Build(_tracker.LastShotTotal, _tracker.LastShotWasHeal, BestShotStore.RunBest);
 
             Vector3[] corners = new Vector3[4];
             _root.GetWorldCorners(corners);
@@ -391,6 +487,10 @@ namespace PeglinBalatroScore
                 _lastRead = read;
                 _hasRead = true;
                 _tracker.Update(read.PegTally, read.PerPeg, read.Total);
+                if (read.CritCount > 0)
+                {
+                    _crit = true;
+                }
             }
             catch (Exception e)
             {
@@ -416,27 +516,48 @@ namespace PeglinBalatroScore
                 if (toResult)
                 {
                     _result.SetValue(-1, string.Empty);
+                    _resultAge = 0f;
+                    _arrived = false;
                 }
             }
 
             long total = _tracker.Total;
             if (_tracker.Phase == ScorePhase.Result)
             {
-                bool firstShow = _result.Value < 0;
-                _result.SetValue(total, ScoreFormat.Format(total));
-                if (firstShow)
+                _resultAge += deltaTime;
+                // The total rolls up to its value, Balatro style; the stamps wait for it to arrive.
+                long shown = _arrived || !Plugin.CountUp.Value ? total : CountUp.Value(total, _resultAge);
+                if (!_arrived)
                 {
-                    _result.Punch(1f);
+                    _result.SetValue(shown, ScoreFormat.Format(shown), punch: false);
+                    _arrived = shown >= total;
+                    if (_arrived)
+                    {
+                        _result.Punch(1f);
+                    }
+                }
+                else
+                {
+                    // A correction as the attack goes out still lands with a jolt if it grows.
+                    _result.SetValue(total, ScoreFormat.Format(total));
                 }
                 bool overkillWanted = Plugin.ShowOverkill.Value && !BalatroScoreApi.IsSuppressed(BalatroScoreApi.PartOverkill);
                 if (!overkillWanted)
                 {
                     _overkill.Hide();
                 }
-                else if (_target > 0 && total >= _target)
+                else if (_arrived && _target > 0 && total >= _target)
                 {
                     // Healing past your max HP gets a green OVERHEAL instead.
                     _overkill.Show(_tracker.IsHeal);
+                }
+                if (!Plugin.ShowNewBest.Value || !_isNewBest || BalatroScoreApi.IsSuppressed(BalatroScoreApi.PartNewBest))
+                {
+                    _newBest.Hide();
+                }
+                else if (_arrived)
+                {
+                    _newBest.Show();
                 }
             }
             else
@@ -445,8 +566,10 @@ namespace PeglinBalatroScore
                 if (_tracker.Phase == ScorePhase.Ready && _resultFade <= 0f)
                 {
                     _overkill.Hide();
+                    _newBest.Hide();
                 }
             }
+            UpdateLabels();
 
             if (_tracker.Phase != ScorePhase.Ready && FlameCurve.CrossedTarget(_previousTotal, total, _target))
             {
@@ -469,7 +592,89 @@ namespace PeglinBalatroScore
             _damage.Tick(deltaTime, time, shake, flames);
             _result.Tick(deltaTime, time, shake, 0);
             _overkill.Tick(deltaTime, time);
+            _newBest.Tick(deltaTime, time);
             FadeResult(deltaTime);
+        }
+
+        /// <summary>Whether the CRIT/MULTIBALL/HEAL row shows: on in the config and not hidden by another mod.</summary>
+        private static bool LabelsWanted => Plugin.ShowShotLabels.Value && !BalatroScoreApi.IsSuppressed(BalatroScoreApi.PartLabels);
+
+        /// <summary>CRIT, MULTIBALL, HEAL under the score while a shot is in play or its total is on show.</summary>
+        private void UpdateLabels()
+        {
+            if (_tracker.Phase != ScorePhase.Ready)
+            {
+                _labelText = LabelsWanted
+                    ? ShotLabels.Build(_crit, _balls, _tracker.IsHeal) : string.Empty;
+            }
+            else if (_resultFade <= 0f)
+            {
+                // Kept while the result fades out, then cleared.
+                _labelText = string.Empty;
+            }
+            if (_labels.text != _labelText)
+            {
+                _labels.text = _labelText;
+                _labelsShadow.text = _labelText;
+                FitLabels();
+            }
+            if (_resultFade <= 0f)
+            {
+                SetLabelsAlpha(1f);
+            }
+            bool on = _labelText.Length > 0;
+            if (_labelsRect.gameObject.activeSelf != on)
+            {
+                _labelsRect.gameObject.SetActive(on);
+            }
+            _labels.color = _tracker.IsHeal || (_tracker.Phase == ScorePhase.Ready && _shownHeal)
+                ? (Color)ScoreColours.HealFlame.Bright : (Color)ScoreColours.DamageFace;
+        }
+
+        /// <summary>Full size, unless the label is wider than the score; then just small enough to fit.</summary>
+        private void FitLabels()
+        {
+            float size = LabelFontSize;
+            if (_labelText.Length > 0)
+            {
+                _labels.fontSize = LabelFontSize;
+                float wanted = _labels.GetPreferredValues(_labelText, float.PositiveInfinity, float.PositiveInfinity).x;
+                float room = _labelsRect.rect.width;
+                if (wanted > room && room > 0f)
+                {
+                    size = Mathf.Max(10f, LabelFontSize * room / wanted);
+                }
+            }
+            _labels.fontSize = size;
+            _labelsShadow.fontSize = size;
+        }
+
+        private void SetLabelsAlpha(float alpha)
+        {
+            _labels.alpha = alpha;
+            _labelsShadow.alpha = alpha;
+        }
+
+        /// <summary>
+        /// Offer a damaging shot's total to the run's best. Runs whether or not the score is on screen, so the best is
+        /// kept even with the score hidden.
+        /// </summary>
+        private void TrackBest()
+        {
+            if (_tracker.Phase == ScorePhase.Result && !_tracker.IsHeal)
+            {
+                OfferBest(_tracker.Total);
+            }
+        }
+
+        private void OfferBest(long total)
+        {
+            if (total == _offeredTotal)
+            {
+                return;
+            }
+            _offeredTotal = total;
+            _isNewBest = BestShotStore.Offer(_shotNumber, total);
         }
 
         private void ShowValues(long pegs, long perPeg)
@@ -513,10 +718,14 @@ namespace PeglinBalatroScore
             float alpha = _resultFade / ResultFadeSeconds;
             _result.SetVisible(alpha);
             _overkill.SetAlpha(alpha);
+            _newBest.SetAlpha(alpha);
+            SetLabelsAlpha(alpha);
             if (_resultFade <= 0f)
             {
                 _result.Rect.gameObject.SetActive(false);
                 _overkill.Hide();
+                _newBest.Hide();
+                SetLabelsAlpha(1f);
             }
         }
 
@@ -543,7 +752,9 @@ namespace PeglinBalatroScore
                 LayoutWidget(width);
             }
 
-            _root.anchoredPosition = (topLeft + bottomRight) / 2f + new Vector2(Plugin.OffsetX.Value, Plugin.OffsetY.Value);
+            // With labels on, centre the boxes and the label line together, so the labels clear the enemy scroll.
+            float lift = LabelsWanted ? (LabelGap + LabelHeight) / 2f * scale : 0f;
+            _root.anchoredPosition = (topLeft + bottomRight) / 2f + new Vector2(Plugin.OffsetX.Value, Plugin.OffsetY.Value + lift);
             _root.localScale = Vector3.one * scale;
         }
 
@@ -641,6 +852,11 @@ namespace PeglinBalatroScore
             _result.Layout(Vector2.zero, new Vector2(width, BoxHeight));
             // Above the result box, among the flames, rather than over the total.
             _overkill.Layout(new Vector2(0f, BoxHeight / 2f + 30f), new Vector2(width * 0.9f, 44f));
+            // A sticker on the result's top-left corner, drawn over the OVERKILL stamp's edge if both show.
+            float bestWidth = Mathf.Min(280f, width * 0.75f);
+            _newBest.Layout(new Vector2(-width / 2f + bestWidth / 2f - 6f, BoxHeight / 2f + 6f), new Vector2(bestWidth, 60f));
+            _labelsRect.anchoredPosition = new Vector2(0f, -BoxHeight / 2f - LabelGap - LabelHeight / 2f);
+            _labelsRect.sizeDelta = new Vector2(width, LabelHeight);
         }
 
         /// <summary>
@@ -654,7 +870,8 @@ namespace PeglinBalatroScore
             if (_root.gameObject.activeSelf && BattleController.IsBossBattle && TryBossBarTop(out float barTop))
             {
                 Vector3[] corners = new Vector3[4];
-                _root.GetWorldCorners(corners);
+                // With labels on, keep their line clear too (always, so the bar doesn't bob as they come and go).
+                (LabelsWanted ? _labelsRect : _root).GetWorldCorners(corners);
                 float scoreBottom = RectTransformUtility.WorldToScreenPoint(CanvasCamera, corners[0]).y;
                 float gap = Screen.height * BossBarGap;
                 // barTop is measured where the bar sits now, already pushed down by the current shift.
@@ -765,6 +982,57 @@ namespace PeglinBalatroScore
             return top > float.MinValue;
         }
 
+        // Made on first use, inside a try: if a game update renames the field, only the end-of-run check is lost.
+        private static AccessTools.FieldRef<BattleController, PostBattleController> _postBattleRef;
+        private static bool _postBattleRefFailed;
+
+        private static PostBattleController PostBattle(BattleController battle)
+        {
+            if (_postBattleRef == null && !_postBattleRefFailed)
+            {
+                try
+                {
+                    _postBattleRef = AccessTools.FieldRefAccess<BattleController, PostBattleController>("_postBattleController");
+                }
+                catch (Exception e)
+                {
+                    _postBattleRefFailed = true;
+                    Plugin.Log.LogWarning($"Couldn't find the game's post-battle screen; the score may show over the win cutscene. {e.Message}");
+                }
+            }
+            return _postBattleRef?.Invoke(battle);
+        }
+
+        /// <summary>
+        /// Whether an end-of-run screen is up: the win cutscene, the Core win cutscene, the fake mines win scene, the
+        /// go-to-Core question, or the credits. Only looked at once the battle has ended or there's no battle, the only
+        /// times those can show.
+        /// </summary>
+        private bool EndOfRunShowing(BattleController battle)
+        {
+            if (battle != null && !_battleEnded)
+            {
+                return false;
+            }
+            if (battle != null)
+            {
+                PostBattleController post = PostBattle(battle);
+                if (Active(battle.coreWinTimeline) || (post != null
+                    && (Active(post.winTimeline) || Active(post.fakeMinesWinScene) || Active(post.coreQuestionCanvas))))
+                {
+                    return true;
+                }
+            }
+            if (Time.unscaledTime >= _nextCreditsSearch)
+            {
+                _nextCreditsSearch = Time.unscaledTime + 1f;
+                _credits = FindObjectOfType<Act4WinCreditsController>();
+            }
+            return _credits != null && _credits.isActiveAndEnabled;
+        }
+
+        private static bool Active(GameObject gameObject) => gameObject != null && gameObject.activeInHierarchy;
+
         private bool ScrollVisible()
         {
             EnemyInfoManager scroll = FindScroll();
@@ -827,6 +1095,11 @@ namespace PeglinBalatroScore
             _result.SetFont(font);
             _times.font = font;
             _overkill.SetFont(font);
+            _newBest.SetFont(font);
+            _labels.font = font;
+            _labelsShadow.font = font;
+            // A different font is a different width.
+            FitLabels();
             _tooltip.SetFont(font);
             GameFont = font;
             _fontApplied = true;
@@ -859,7 +1132,8 @@ namespace PeglinBalatroScore
             foreach (Battle.Enemies.Enemy enemy in FindObjectsOfType<Battle.Enemies.Enemy>())
             {
                 // Barricades are shields in front of an enemy, not the enemy to beat.
-                if (enemy is BarricadeEnemy)
+                // Nor are dead ones still playing their death on screen.
+                if (enemy is BarricadeEnemy || enemy.CurrentHealth <= 0f)
                 {
                     continue;
                 }
@@ -915,6 +1189,36 @@ namespace PeglinBalatroScore
             catch (Exception e)
             {
                 Plugin.Log.LogWarning($"Couldn't read the attack's final damage: {e.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extra balls the game spawns mid-shot (multiball pegs, squirrel and gold balls, relics that add balls) don't raise
+    /// the shot-fired event, so count them where they're made, for the MULTIBALL label.
+    /// </summary>
+    [HarmonyPatch]
+    internal static class ExtraBallPatch
+    {
+        private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            System.Reflection.MethodBase spawn = AccessTools.Method(typeof(PachinkoBall), "SpawnMultiball");
+            System.Reflection.MethodBase fromLocation = AccessTools.Method(typeof(PachinkoBall), "SpawnMultiballFromLocation");
+            if (spawn != null)
+            {
+                yield return spawn;
+            }
+            if (fromLocation != null)
+            {
+                yield return fromLocation;
+            }
+        }
+
+        private static void Postfix(GameObject __result)
+        {
+            if (__result != null)
+            {
+                ScoreHud.ExtraBall();
             }
         }
     }

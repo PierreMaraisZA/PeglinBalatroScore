@@ -20,3 +20,6 @@ Thumbs.db
 
 # Raw screen recordings (the GIFs in media/ are what gets published)
 *.mp4
+
+# Working prompts and notes (local only)
+*_PROMPT.md

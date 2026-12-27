@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+
+- NEW BEST! sticker on a shot that beats the run's biggest shot, and the run's best in the hover tooltip. It is kept in `BepInEx/config/PeglinBalatroScore.best.txt`, so it survives quitting and continuing; a new game starts it again. Turn the sticker off with `ShowNewBest`.
+- `BalatroScoreApi` version 2: `SetRunSlotProvider` and `SetRunResumeProvider`: a mode with runs of its own (such as PeglinBossRush) keeps a best shot of its own, and continuing one of its runs keeps that run's best.
+- `SetHudSuppressor` can also hide only the NEW BEST sticker (`"new_best"`) or only the shot labels (`"labels"`).
+- Shot labels under the score: CRIT, MULTIBALL and HEAL. Turn them off with `ShowShotLabels`.
+- The final total rolls up to its value, Balatro style. Turn it off with `CountUp`.
+- The score no longer shows over the win cutscene, the credits or the go-to-Core question. After a battle, the last shot's total finishes its few seconds as usual, and the empty 0 × 0 box no longer comes back behind the reward screen.
+- A total still on show when you leave a battle no longer flashes up again at the start of the next one.
+- The bomb chest sits a little further behind Peglin.
+- The bomb chest's explosions no longer leave grey smoke puffs hanging in the air after the blast.
+- Pausing no longer hides the score; a total on show waits while the game is paused.
+- Made for Peglin v2.0.20, compatible down to v2.0.12: none of these versions logs a warning any more.
+
 ## 1.1.0
 
 - New `BalatroScoreApi` for other mods: a mod can give the HP the flames and OVERKILL aim at (a value it gives is used exactly, so a boss with lowered HP works too), hide the score, the OVERKILL stamp or the bomb chest, and be told the total and target of every shot and of each turn's bombs. With no mod registered, nothing changes.
